@@ -30,3 +30,7 @@ Then open the address it prints.
 `index.html` is the Stardrift terminal deck build (revision r6: command deck, crew, crew backstories, and the tow company rescue with Rook's write-off, tow debt and contractor standing). It was built and reviewed by Corey with an AI working group, and the code comments keep their review stamps.
 
 The longer-term target is Google Play, packaged with Capacitor.
+
+## License
+
+© 2026 Corey Robinson. All rights reserved. You may play the game and read the code, but you may not copy, modify or redistribute it without permission.
