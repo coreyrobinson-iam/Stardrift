@@ -28,7 +28,7 @@ Then open the address it prints.
 
 ## About this build
 
-`index.html` is the Stardrift terminal deck build (revision r6: command deck, crew, crew backstories, and the tow company rescue with Rook's write-off, tow debt and contractor standing, plus playtest fixes: a 600 ₡ start, the ship's position tracked hex by hex, and dock work). It was built and reviewed by Corey with an AI working group, and the code comments keep their review stamps.
+`index.html` is the Stardrift terminal deck build (revision r6: command deck, crew, crew backstories, and the tow company rescue with Rook's write-off, tow debt and contractor standing, plus playtest fixes: a 600 ₡ start, the ship's position tracked hex by hex, dock work, and breaches in collapsed borders so no one gets walled in). It was built and reviewed by Corey with an AI working group, and the code comments keep their review stamps.
 
 The longer-term target is Google Play, packaged with Capacitor.
 

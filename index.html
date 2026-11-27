@@ -708,6 +708,72 @@ class HexMap {
         if (borderHexIds.length > 0 && typeof FlavorSystem !== 'undefined') {
             FlavorSystem.logTerritoryReversion({ factionId, hexCount: borderHexIds.length });
         }
+        if (borderHexIds.length > 0) this.ensureConnected();
+    }
+
+    /**
+     * Playtest fix (Corey, Nov 27, "fix the walled-in bug"): a collapse turns
+     * a faction's whole border ring SPENT, which sealed whatever was inside it,
+     * the player included, off from the rest of the map. In long headless runs
+     * every game reached a turn with no course on the board, usually by turn
+     * 30 to 70. After any reversion, every pocket of passable space is joined
+     * back to the main body of the map by opening the fewest SPENT hexes
+     * possible into unclaimed deep space: a breach in the dead ring. Deep
+     * space is passable but costs full frontier fees, so a breach is a way
+     * out, not a free lane. Black holes are never opened.
+     */
+    static ensureConnected() {
+        const passable = (id) => !isImpassable(this.hexes.get(id));
+        const componentOf = new Map();
+        const components = [];
+        for (const hex of this.hexes.values()) {
+            if (isImpassable(hex) || componentOf.has(hex.id)) continue;
+            const ids = [hex.id];
+            componentOf.set(hex.id, components.length);
+            for (let i = 0; i < ids.length; i++) {
+                for (const n of this.getNeighbors(ids[i])) {
+                    if (componentOf.has(n) || !passable(n)) continue;
+                    componentOf.set(n, components.length);
+                    ids.push(n);
+                }
+            }
+            components.push(ids);
+        }
+        if (components.length <= 1) return 0;
+
+        // Join pockets to the largest component, one at a time.
+        let main = components.reduce((best, c, i) => (c.length > components[best].length ? i : best), 0);
+        const inMain = new Set(components[main]);
+        let opened = 0;
+        components.forEach((pocket, idx) => {
+            if (idx === main || inMain.has(pocket[0])) return;
+            // 0-1 BFS: passable hexes cost 0, SPENT hexes cost 1, black holes are walls.
+            const dist = new Map(pocket.map(id => [id, 0]));
+            const prev = new Map();
+            const deque = [...pocket];
+            let target = null;
+            while (deque.length) {
+                const id = deque.shift();
+                if (inMain.has(id)) { target = id; break; }
+                for (const n of this.getNeighbors(id)) {
+                    const h = this.hexes.get(n);
+                    if (h.type === HEX_TYPE.BLACK_HOLE) continue;
+                    const step = isImpassable(h) ? 1 : 0;
+                    const nd = dist.get(id) + step;
+                    if (dist.has(n) && dist.get(n) <= nd) continue;
+                    dist.set(n, nd);
+                    prev.set(n, id);
+                    if (step === 0) deque.unshift(n); else deque.push(n);
+                }
+            }
+            if (!target) return; // nothing reachable even through dead space; leave it
+            for (let id = target; prev.has(id); id = prev.get(id)) {
+                const h = this.hexes.get(id);
+                if (h.type === HEX_TYPE.SPENT) { h.type = HEX_TYPE.DEEP_SPACE; h.ownerFactionId = null; opened += 1; }
+            }
+            for (const id of pocket) inMain.add(id);
+        });
+        return opened;
     }
 }
 
