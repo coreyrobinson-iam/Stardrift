@@ -4,7 +4,7 @@ A single-file HTML5 strategy game played from a ship's command terminal. You cap
 
 Every credit you earn or spend runs through the causal ledger, the same economy the AI empires use. Frontier jumps cost fees, failed jumps keep the fee, and a ship that runs out of money mid-route can end up calling a tow.
 
-**Play it:** https://coreyrobinson-iam.github.io/Stardrift-/ It runs in any modern browser, on desktop or phone, with nothing to install.
+**Play it:** https://coreyrobinson-iam.github.io/Stardrift/ It runs in any modern browser, on desktop or phone, with nothing to install.
 
 ## How to play
 
