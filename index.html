@@ -4086,6 +4086,14 @@ class NavigationSystem {
         order.currentLegIndex += 1;
         order.legsCompleted += 1;
 
+        // Playtest fix (Astro 7075, Nov 27): the player's position only moved
+        // on final arrival, so the deck, scan and stations all read the origin
+        // hex for a whole voyage. Track the player hex by hex. (Rivals keep the
+        // arrival-only behaviour.)
+        if (order.fleetId === 'PLAYER' && order.currentLegIndex < order.path.length - 1) {
+            GameState.relocateUnit('PLAYER', order.path[order.currentLegIndex]);
+        }
+
         if (order.currentLegIndex >= order.path.length - 1) {
             order.status = 'ARRIVED';
 
@@ -4359,7 +4367,10 @@ const PLACEHOLDER_FACTIONS = [
     { id: 'EMPIRE_VESSAIR', name: 'Vessair Compact', startingBudget: 4200 },
 ];
 
-const PLAYER_STARTING_BUDGET = 300;
+// Playtest fix (Astro 7075, Nov 27): at 300 the only opening course (~280 in
+// frontier fees, plus fees kept by failed jumps) stranded every fresh captain
+// in headless runs. 600 got 30 of 30 runs across with about half left to trade.
+const PLAYER_STARTING_BUDGET = 600;
 const GALAXY_LEDGER_STARTING_BUDGET = 1_000_000; // placeholder scale for the Reckoning's shared galactic pool
 
 function bootstrapGame({ factionRoster = PLACEHOLDER_FACTIONS, playerShipName = 'Starter Hull', playerStartingBudget = PLAYER_STARTING_BUDGET } = {}) {
@@ -4648,6 +4659,11 @@ class ActionResolver {
  */
 
 const SHIP_AI_UPGRADE_COST = 150;
+// Playtest fix (Astro 7075, Nov 27): a ship docked broke, with an empty hold,
+// had no way to earn and was softlocked. Dock work pays a small wage for a
+// turn's actions, once per turn, at any station. The wage goes into the same
+// ledger, so tow debt is paid off first.
+const DOCK_WORK_WAGE = 50;
 // Corey's design call (Oct 31): the rescue path for a ship stranded mid-route
 // is a tow company. Fictional outfit; the fee scales with the haul.
 const TOW_COMPANY = 'Halvorsen Salvage & Tow';
@@ -4845,6 +4861,41 @@ class ShipDeck {
         this.story().tows += 1;
         return { ok: true, to: q.to, haul: q.haul, fee: q.fee, cash, seized, writtenOff, debt, rookVouched,
             contractorId: contractor ? contractor.issuerId : null };
+    }
+
+    /** Why dock work is unavailable right now, or null if it can be taken. */
+    static dockWorkBlock() {
+        if (this._inCombat()) return 'IN_COMBAT';
+        const order = NavigationSystem.activeOrders.get('PLAYER');
+        if (order && order.status === 'IN_TRANSIT') return 'IN_TRANSIT';
+        const unit = GameState.getUnit('PLAYER');
+        if (!unit || !unit.currentHex || !getStationAtHex(unit.currentHex)) return 'NO_STATION';
+        if (this.story().lastWorkTurn === GameState.currentTurn) return 'ALREADY_WORKED';
+        if ((GameState.player.actionPoints || 0) < 1) return 'NO_ACTIONS';
+        return null;
+    }
+
+    /** A turn of dock work: uses the rest of this turn's actions for a wage. */
+    static dockWork() {
+        const block = this.dockWorkBlock();
+        if (block) return { ok: false, reason: block };
+        const ledger = GlobalLedgerRegistry.get('PLAYER');
+        const before = ledger.checkSolvency();
+        ledger.earn(DOCK_WORK_WAGE, 'DOCK_WORK', { hexId: GameState.getUnit('PLAYER').currentHex });
+        GameState.player.actionPoints = 0;
+        this.story().lastWorkTurn = GameState.currentTurn;
+        return { ok: true, wage: DOCK_WORK_WAGE, before, after: ledger.checkSolvency() };
+    }
+
+    /** Docked and too broke to fly anywhere on the board: the case dock work exists for.
+     *  Shown even when this turn's actions are spent, so the way out is visible. */
+    static needsDockWork() {
+        const block = this.dockWorkBlock();
+        if (block && block !== 'NO_ACTIONS' && block !== 'ALREADY_WORKED') return false;
+        const budget = GlobalLedgerRegistry.get('PLAYER').checkSolvency();
+        if (budget <= 0) return true;
+        const dests = this.destinations();
+        return dests.length > 0 && dests.every(d => d.fee > budget);
     }
 
     static upgradeAI() {
@@ -5339,6 +5390,9 @@ class TerminalUI {
         const towChip = tow
             ? `<button class="course short" data-cmd="tow">Call a tow<span class="meta">${e(tow.to.id)} · ${plural(tow.haul, 'jump')} · ${tow.fee} ₡ (cash, then cargo)</span></button>`
             : '';
+        const workChip = ShipDeck.needsDockWork()
+            ? `<button class="course" data-cmd="work">Take dock work<span class="meta">+${DOCK_WORK_WAGE} ₡ · uses this turn's actions</span></button>`
+            : '';
         const upgradeChip = ShipDeck.aiTier() === 0
             ? `<button class="course" data-cmd="upgrade ai">Upgrade MERIDIAN<span class="meta">${SHIP_AI_UPGRADE_COST} ₡ · rival + war intel</span></button>`
             : '';
@@ -5357,7 +5411,7 @@ class TerminalUI {
           </div>
           <div class="deck-loc">Hex <b>${e(player ? player.currentHex : '—')}</b> · ${e(owner ? owner.name : (hex ? 'Unclaimed space' : '—'))}${owner ? ' · ' + e(ShipDeck.tierName(owner.desperation)) : ''}${laneCost ? ' · ' + laneCost : ''}</div>
           <div class="deck-comms"><span class="crew-tag crew-${comms.key}">${e(crew.name.toUpperCase())}</span><span>${e(comms.text)}</span></div>
-          <div class="deck-ai">${towChip}${chips}${upgradeChip}</div>`;
+          <div class="deck-ai">${towChip}${workChip}${chips}${upgradeChip}</div>`;
     }
 
     static handleCommand(raw) {
@@ -5398,6 +5452,7 @@ class TerminalUI {
                 case 'nav': this._cmdNav(parts[1]); break;
                 case 'upgrade': this._cmdUpgrade(parts[1]); break;
                 case 'tow': this._cmdTow(); break;
+                case 'work': this._cmdWork(); break;
                 case 'ask': this._cmdAsk(parts[1]); break;
                 case 'help': this._cmdHelp(); break;
                 default: this.printError(`Unknown command: "${raw}". Type "help".`);
@@ -5454,6 +5509,7 @@ class TerminalUI {
             this._printCrew('AI', `Upgrade available: rival-sponsor and war-lane headings plus the contract board feed, ${SHIP_AI_UPGRADE_COST} ₡. Type "upgrade ai".`);
         }
         this._printCrew('AI', 'Type "nav <number>" or tap a course on the deck to set it.');
+        if (ShipDeck.needsDockWork()) this._printCrew('QM', `We can't pay for any of those. Type "work" for a shift on the docks, ${DOCK_WORK_WAGE} ₡ a turn.`);
     }
 
     static _cmdAsk(who) {
@@ -5488,9 +5544,34 @@ class TerminalUI {
         this._printCrew('NAV', ShipDeck.arrivalLine(result.to));
         this._printCrew('QM', result.debt
             ? `We're docked, and ${result.debt} in the red. Every sale pays Halvorsen first.`
-            : result.seized.length || result.writtenOff
+            : result.seized.length
                 ? 'Hold is lighter, but we are docked. We trade our way back.'
-                : 'Docked, and the books still balance. Barely.');
+                : result.writtenOff
+                    ? "Rook's favor covered the rest. We are docked, and we trade our way back."
+                    : 'Docked, and the books still balance. Barely.');
+        if (ShipDeck.needsDockWork()) this._printCrew('QM', `Nothing to trade and nothing to fly on. Type "work" for a shift on the docks, ${DOCK_WORK_WAGE} ₡ a turn.`);
+    }
+
+    static _cmdWork() {
+        const result = ShipDeck.dockWork();
+        if (!result.ok) {
+            const why = {
+                IN_COMBAT: 'Not while we are under fire.',
+                IN_TRANSIT: 'No docks out here, Captain. Dock work is for when we are at a station.',
+                NO_STATION: 'No station in this hex. Dock work needs a station.',
+                ALREADY_WORKED: 'The crew already worked a shift this turn. End the turn first.',
+                NO_ACTIONS: 'No actions left this turn. End the turn first.',
+            }[result.reason] || 'No dock work right now.';
+            return this._printCrew('QM', why);
+        }
+        this.printSystem(`Dock work: the crew hauls freight for the station. +${result.wage} ₡.`);
+        if (result.before < 0) {
+            this._printCrew('QM', result.after < 0
+                ? `Halvorsen takes it all. We still owe ${-result.after}.`
+                : `Halvorsen is paid off. ${result.after} left in the till.`);
+        } else {
+            this._printCrew('QM', `${result.after} in the till. Honest work, slow money.`);
+        }
     }
 
     static _cmdUpgrade(what) {
@@ -5597,7 +5678,7 @@ class TerminalUI {
             }
         }
         const unit = GameState.getUnit('PLAYER');
-        if (unit && unit.currentHex !== before) {
+        if (unit && unit.currentHex !== before && !(order && order.status === 'IN_TRANSIT')) {
             ShipDeck.noteArrival(unit.currentHex);
             this.flushLog();
             this._printCrew('NAV', ShipDeck.arrivalLine(HexMap.getHex(unit.currentHex)));
@@ -5623,7 +5704,7 @@ class TerminalUI {
     }
 
     static _cmdHelp() {
-        this.printSystem('move <hexId> | nav | nav <n> | buy <good> <qty> | sell <good> <qty> | attack <unitId> | fire | overcharge | brace | retreat | rally | scan | crew | crew <name> | upgrade ai | tow | ask <crew> | end');
+        this.printSystem('move <hexId> | nav | nav <n> | buy <good> <qty> | sell <good> <qty> | attack <unitId> | fire | overcharge | brace | retreat | rally | scan | crew | crew <name> | upgrade ai | tow | work | ask <crew> | end');
     }
 }
 
