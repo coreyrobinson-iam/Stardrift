@@ -13,7 +13,7 @@ Every credit you earn or spend runs through the causal ledger, the same economy 
 - Type `help` at any time for the full command list.
 - Talk to your crew with `crew`, or `crew <name>` to hear a story you have already unlocked. Each crew member has five backstory fragments that unlock through play.
 - Trade before long hauls. MERIDIAN refuses courses you cannot afford.
-- If you are stranded mid-route, type `tow`.
+- If you are stranded mid-route, type `tow`. Type `ask rook` first and he may get the tow written off; skip him and the fee becomes debt.
 
 ## Run it locally
 
@@ -27,6 +27,6 @@ Then open the address it prints.
 
 ## About this build
 
-`index.html` is the Stardrift terminal deck build (revision r5: command deck, crew, crew backstories and the tow company rescue). It was built and reviewed by Corey with an AI working group, and the code comments keep their review stamps.
+`index.html` is the Stardrift terminal deck build (revision r6: command deck, crew, crew backstories, and the tow company rescue with Rook's write-off, tow debt and contractor standing). It was built and reviewed by Corey with an AI working group, and the code comments keep their review stamps.
 
 The longer-term target is Google Play, packaged with Capacitor.

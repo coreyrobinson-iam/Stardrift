@@ -4653,6 +4653,9 @@ const SHIP_AI_UPGRADE_COST = 150;
 const TOW_COMPANY = 'Halvorsen Salvage & Tow';
 const TOW_BASE_FEE = 20;
 const TOW_FEE_PER_JUMP = 10;
+// Corey (Oct 31): an unpaid tow balance is written off only if the captain
+// asked Rook for advice while stranded; otherwise it becomes ledger debt.
+// A tow also costs reputation with the player's current contractor.
 const SHIP_CREW = {
     NAV: { name: 'Ilse Varga', role: 'Navigator' },
     QM: { name: 'Dob Okonkwo', role: 'Quartermaster' },
@@ -4710,6 +4713,7 @@ class ShipDeck {
                 desperateSales: 0, drags: 0, fightsSurvived: 0, retreats: 0, navListings: 0, refusals: 0, feesPaid: 0 };
         }
         if (p.story.tows === undefined) p.story.tows = 0;
+        if (p.story.rookAdvisedOrder === undefined) p.story.rookAdvisedOrder = null;
         return p.story;
     }
 
@@ -4769,6 +4773,21 @@ class ShipDeck {
         return fee > budget ? { order, at: order.path[order.currentLegIndex], fee, budget } : null;
     }
 
+    /** "ask rook" while stranded: his advice, remembered for this stranding
+     *  only (keyed to the order object, so a later stranding needs a new ask). */
+    static askRook() {
+        const s = this.stranded();
+        if (!s) return null;
+        this.story().rookAdvisedOrder = s.order;
+        return "Call the tow, Captain. A ship's worth more than pride, and Mags Halvorsen owes me one. Tell her Rook sent you. She'll eat whatever we can't pay.";
+    }
+
+    /** The issuer of the contract the player currently holds, if any. */
+    static currentContractor() {
+        const held = [...ContractBoard.contracts.values()].find(c => c.status === 'OPEN' && c.contractorId === 'PLAYER');
+        return held ? { issuerId: held.issuerId, contract: held } : null;
+    }
+
     /** Quote a tow from the ship's real position (the last hex it reached)
      *  to the nearest station. */
     static towQuote() {
@@ -4806,13 +4825,26 @@ class ShipDeck {
             owed -= take * price;
             seized.push(`${take} ${good}`);
         }
-        const writtenOff = Math.max(0, owed);
+        const shortfall = Math.max(0, owed);
+        const rookVouched = this.story().rookAdvisedOrder === q.order;
+        const writtenOff = rookVouched ? shortfall : 0;
+        const debt = rookVouched ? 0 : shortfall;
+        if (debt > 0) ledger.imposeDebt(debt, 'TOW_DEBT', { company: TOW_COMPANY, to: q.to.id });
+        // Word gets back to whoever hired us: a tow off the job costs standing.
+        const contractor = this.currentContractor();
+        let heat = null;
+        if (contractor) {
+            heat = SuspicionSystem._applyHeatChange(contractor.issuerId, SUSPICION_OUTCOME.FAILED_QUIET,
+                GameState.player.worshipProfile, { reason: 'TOWED', contractId: contractor.contract.id });
+        }
+        this.story().rookAdvisedOrder = null;
         q.order.status = 'ABORTED';
         NavigationSystem.activeOrders.delete('PLAYER');
         GameState.relocateUnit('PLAYER', q.to.id);
         GameState.player.actionPoints = 0;
         this.story().tows += 1;
-        return { ok: true, to: q.to, haul: q.haul, fee: q.fee, cash, seized, writtenOff };
+        return { ok: true, to: q.to, haul: q.haul, fee: q.fee, cash, seized, writtenOff, debt, rookVouched,
+            contractorId: contractor ? contractor.issuerId : null };
     }
 
     static upgradeAI() {
@@ -5123,7 +5155,9 @@ class ShipDeck {
 
         // Gunner
         const contacts = this._contacts();
-        if (this._inCombat()) {
+        if (stuck && !this._inCombat()) {
+            lines.GUN = 'Before you call anyone, Captain, ask me. I know people in salvage.';
+        } else if (this._inCombat()) {
             lines.GUN = "We're in it. Fire, overcharge, brace, or run.";
         } else if (st.hull < st.maxHull * 0.5) {
             lines.GUN = `Hull's at ${Math.round(100 * st.hull / st.maxHull)}%. I'd rather not test her again.`;
@@ -5142,7 +5176,7 @@ class ShipDeck {
         const lines = this.crewLines();
         const urgent = this._inCombat() || this._contacts().length > 0
             || (() => { const s = this.stats(); return s.hull < s.maxHull * 0.5; })();
-        const key = urgent ? 'GUN' : this.stranded() ? ['NAV', 'QM'][tick % 2] : ['NAV', 'QM', 'GUN'][tick % 3];
+        const key = urgent ? 'GUN' : ['NAV', 'QM', 'GUN'][tick % 3];
         return { key, text: lines[key] };
     }
 
@@ -5364,6 +5398,7 @@ class TerminalUI {
                 case 'nav': this._cmdNav(parts[1]); break;
                 case 'upgrade': this._cmdUpgrade(parts[1]); break;
                 case 'tow': this._cmdTow(); break;
+                case 'ask': this._cmdAsk(parts[1]); break;
                 case 'help': this._cmdHelp(); break;
                 default: this.printError(`Unknown command: "${raw}". Type "help".`);
             }
@@ -5421,6 +5456,19 @@ class TerminalUI {
         this._printCrew('AI', 'Type "nav <number>" or tap a course on the deck to set it.');
     }
 
+    static _cmdAsk(who) {
+        const w = (who || '').toLowerCase();
+        const key = Object.keys(SHIP_CREW).find(k => k.toLowerCase() === w
+            || SHIP_CREW[k].name.toLowerCase().split(' ').includes(w));
+        if (!key) return this.printError('Ask whom? Try: ask ilse, ask dob, ask rook, ask meridian.');
+        if (key === 'GUN') {
+            const advice = ShipDeck.askRook();
+            if (advice) return this._printCrew('GUN', advice);
+        }
+        if (key === 'AI') return this._printCrew('AI', 'Type "nav" for courses, Captain. I price every one.');
+        this._printCrew(key, ShipDeck.crewLines()[key]);
+    }
+
     static _cmdTow() {
         const result = ShipDeck.callTow();
         if (!result.ok) {
@@ -5431,13 +5479,18 @@ class TerminalUI {
         this.printSystem(`${TOW_COMPANY.toUpperCase()}: Hooked on. Hauling you ${plural(result.haul, 'jump')} to the station at ${result.to.id}. Fee ${result.fee}.`);
         const took = [].concat(result.cash ? [`${result.cash} ₡ in cash`] : [], result.seized.length ? [`cargo: ${result.seized.join(', ')}`] : []);
         const paidLine = took.length ? `Took ${took.join(' and ')}.` : 'You had nothing to take.';
-        this.printSystem(`${TOW_COMPANY.toUpperCase()}: ${paidLine}${result.writtenOff ? ` The other ${result.writtenOff} I'll write off. Pay it forward.` : ''} Safe travels.`);
+        const owedLine = result.writtenOff ? ` Rook vouched for you. The other ${result.writtenOff} I'll write off. Pay it forward.`
+            : result.debt ? ` You still owe ${result.debt}. It's on your ledger now.` : '';
+        this.printSystem(`${TOW_COMPANY.toUpperCase()}: ${paidLine}${owedLine} Safe travels.`);
+        if (result.contractorId) this._printCrew('QM', `${ShipDeck.factionName(result.contractorId)} will hear we got towed off their job. That costs us standing.`);
         ShipDeck.noteVisit(result.to.id);
         ShipDeck.noteArrival(result.to.id);
         this._printCrew('NAV', ShipDeck.arrivalLine(result.to));
-        this._printCrew('QM', result.seized.length || result.writtenOff
-            ? 'Hold is lighter, but we are docked. We trade our way back.'
-            : 'Docked, and the books still balance. Barely.');
+        this._printCrew('QM', result.debt
+            ? `We're docked, and ${result.debt} in the red. Every sale pays Halvorsen first.`
+            : result.seized.length || result.writtenOff
+                ? 'Hold is lighter, but we are docked. We trade our way back.'
+                : 'Docked, and the books still balance. Barely.');
     }
 
     static _cmdUpgrade(what) {
@@ -5570,7 +5623,7 @@ class TerminalUI {
     }
 
     static _cmdHelp() {
-        this.printSystem('move <hexId> | nav | nav <n> | buy <good> <qty> | sell <good> <qty> | attack <unitId> | fire | overcharge | brace | retreat | rally | scan | crew | crew <name> | upgrade ai | tow | end');
+        this.printSystem('move <hexId> | nav | nav <n> | buy <good> <qty> | sell <good> <qty> | attack <unitId> | fire | overcharge | brace | retreat | rally | scan | crew | crew <name> | upgrade ai | tow | ask <crew> | end');
     }
 }
 
